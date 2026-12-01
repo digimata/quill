@@ -69,3 +69,94 @@ extension Transcript {
         segments = try c.decode([Segment].self, forKey: .segments)
     }
 }
+
+extension Transcript {
+    /// How a segment's speaker reads on screen: the name the session gives
+    /// its label, else the label as `displayName(for:)` shows it.
+    public static func displayName(for speaker: String, names: [String: String]) -> String? {
+        if let name = names[speaker].map(SpeakerName.trimmed), !name.isEmpty { return name }
+        return displayName(for: speaker)
+    }
+
+    /// The labels in order of first appearance.
+    public var speakerLabels: [String] {
+        var seen = Set<String>()
+        return segments.map(\.speaker).filter { seen.insert($0).inserted }
+    }
+
+    /// What each label said, to help tell who is who: `labels` in their
+    /// order (the hub's list), then any other label in the transcript.
+    public func speakerSummaries(labels: [String] = [], samples: Int = 3) -> [SpeakerSummary] {
+        var order: [String] = []
+        var seen = Set<String>()
+        for label in labels + speakerLabels where seen.insert(label).inserted { order.append(label) }
+        var byLabel = Dictionary(uniqueKeysWithValues: order.map { ($0, SpeakerSummary(label: $0)) })
+        for s in segments {
+            byLabel[s.speaker]?.segments += 1
+            byLabel[s.speaker]?.spokenMs += max(0, s.end_ms - s.start_ms)
+            let text = s.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !text.isEmpty, let count = byLabel[s.speaker]?.samples.count, count < samples {
+                byLabel[s.speaker]?.samples.append(text)
+            }
+        }
+        return order.compactMap { byLabel[$0] }
+    }
+}
+
+/// One speaker label's share of a transcript.
+public struct SpeakerSummary: Equatable, Sendable {
+    public var label: String
+    public var segments = 0
+    public var spokenMs = 0
+    /// The first few lines the label said.
+    public var samples: [String] = []
+
+    public init(label: String, segments: Int = 0, spokenMs: Int = 0, samples: [String] = []) {
+        self.label = label
+        self.segments = segments
+        self.spokenMs = spokenMs
+        self.samples = samples
+    }
+}
+
+/// A speaker's name as the hub takes it (docs/hub-api.md, `PUT
+/// /v1/sessions/{id}/speakers`), checked here first so a mistake shows
+/// while typing rather than after a round trip.
+public enum SpeakerName {
+    public static let maxLength = 60
+
+    public enum Problem: Equatable, Sendable {
+        case tooLong
+        /// A line break or other control character.
+        case controlCharacter
+    }
+
+    /// The hub trims spaces; line breaks are not trimmed but refused.
+    public static func trimmed(_ text: String) -> String {
+        text.trimmingCharacters(in: .whitespaces)
+    }
+
+    /// Why the hub would refuse `text`, or nil. An empty name is fine: it
+    /// removes the label's name.
+    public static func problem(_ text: String) -> Problem? {
+        let name = trimmed(text)
+        if name.unicodeScalars.contains(where: isRefused) { return .controlCharacter }
+        if name.count > maxLength { return .tooLong }
+        return nil
+    }
+
+    /// The body's `names` from what the user typed: trimmed, with empty
+    /// names left out, since a label without a name is not sent.
+    public static func names(_ typed: [String: String]) -> [String: String] {
+        typed.compactMapValues { text in
+            let name = trimmed(text)
+            return name.isEmpty ? nil : name
+        }
+    }
+
+    /// The hub's rule: control characters (category Cc) and line breaks.
+    /// Format characters such as the zero-width joiner in an emoji are fine.
+    private static func isRefused(_ scalar: Unicode.Scalar) -> Bool {
+        scalar.properties.generalCategory == .control || CharacterSet.newlines.contains(scalar)
+    }
+}

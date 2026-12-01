@@ -3,7 +3,8 @@ import SwiftUI
 
 /// One recording: its transcript, and — when the audio is on this iPhone — a
 /// player. Tapping a line plays from there; while playing, the line being
-/// spoken is highlighted and kept in view.
+/// spoken is highlighted and kept in view. Speakers show by the names the hub
+/// has for them; tapping a name, or Speakers, names them.
 struct RecordingDetailView: View {
     /// The row as it was tapped; `recording` follows the library's updates,
     /// so a transcript that lands while this is open shows up.
@@ -13,6 +14,7 @@ struct RecordingDetailView: View {
     @State private var transcript: Transcript?
     @State private var loading = true
     @State private var player = Player()
+    @State private var naming: Naming?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     init(recording: RecordingSummary, library: Library) {
@@ -22,6 +24,11 @@ struct RecordingDetailView: View {
 
     private var recording: RecordingSummary {
         library.recordings.first { $0.id == opened.id } ?? opened
+    }
+
+    /// Names can be given once the hub has the transcript.
+    private var canName: Bool {
+        recording.hubID != nil && recording.stage == .transcribed && !(transcript?.segments.isEmpty ?? true)
     }
 
     private var activeIndex: Int? {
@@ -52,10 +59,22 @@ struct RecordingDetailView: View {
         .navigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
+            if canName {
+                Button {
+                    naming = Naming(label: nil)
+                } label: {
+                    Label("Speakers", systemImage: "person.2")
+                }
+            }
             if let transcript {
-                ShareLink(item: Self.plainText(transcript, title: title)) {
+                ShareLink(item: Self.plainText(transcript, title: title, names: recording.speakers)) {
                     Label("Share transcript", systemImage: "square.and.arrow.up")
                 }
+            }
+        }
+        .sheet(item: $naming) { naming in
+            if let transcript {
+                SpeakersView(recording: recording, transcript: transcript, library: library, label: naming.label)
             }
         }
         .task(id: TranscriptKey(stage: recording.stage, revision: recording.revision)) {
@@ -94,14 +113,16 @@ struct RecordingDetailView: View {
             } else {
                 LazyVStack(alignment: .leading, spacing: 4) {
                     ForEach(transcript.segments.indices, id: \.self) { i in
+                        let segment = transcript.segments[i]
                         SegmentRow(
-                            segment: transcript.segments[i],
-                            showsSpeaker: transcript.startsTurn(i),
+                            segment: segment,
+                            speaker: transcript.startsTurn(i)
+                                ? Transcript.displayName(for: segment.speaker, names: recording.speakers) : nil,
                             isActive: i == activeIndex,
-                            canSeek: player.canPlay
-                        ) {
-                            player.seek(toMs: transcript.segments[i].start_ms, play: true)
-                        }
+                            canSeek: player.canPlay,
+                            seek: { player.seek(toMs: segment.start_ms, play: true) },
+                            name: canName ? { naming = Naming(label: segment.speaker) } : nil
+                        )
                         .id(i)
                     }
                 }
@@ -148,14 +169,20 @@ struct RecordingDetailView: View {
         }
     }
 
-    /// "[0:07] You: …" lines, for sharing.
-    static func plainText(_ transcript: Transcript, title: String) -> String {
+    /// "[0:07] Sam: …" lines, for sharing.
+    static func plainText(_ transcript: Transcript, title: String, names: [String: String]) -> String {
         let lines = transcript.segments.map { s in
-            let name = Transcript.displayName(for: s.speaker).map { "\($0): " } ?? ""
+            let name = Transcript.displayName(for: s.speaker, names: names).map { "\($0): " } ?? ""
             return "[\(Format.clock(ms: s.start_ms))] \(name)\(s.text)"
         }
         return ([title, ""] + lines).joined(separator: "\n")
     }
+}
+
+/// The speakers sheet; `label` opens straight to that speaker's name.
+private struct Naming: Identifiable {
+    var label: String?
+    var id: String { label ?? "" }
 }
 
 /// Reloads the transcript when the hub moves the session on.
@@ -166,32 +193,51 @@ private struct TranscriptKey: Hashable {
 
 private struct SegmentRow: View {
     let segment: Transcript.Segment
-    let showsSpeaker: Bool
+    /// The speaker's name when this line starts a turn.
+    let speaker: String?
     let isActive: Bool
     let canSeek: Bool
     let seek: () -> Void
+    /// Opens the name of this line's speaker; nil when names can't be given.
+    let name: (() -> Void)?
 
     var body: some View {
-        // Without audio the row is plain text: a disabled button would grey
-        // out exactly what the reader is here to read.
-        if canSeek {
-            Button(action: seek) { label }
-                .buttonStyle(.plain)
-                .padding(.top, showsSpeaker ? 8 : 0)
-                .accessibilityHint("Plays from here")
-        } else {
-            label
-                .padding(.top, showsSpeaker ? 8 : 0)
-                .accessibilityElement(children: .combine)
-        }
+        // The row is one tap target for playing, with the speaker's name a
+        // button of its own inside it: a tap gesture rather than a Button,
+        // since a button nested in a button doesn't get its taps. Without
+        // audio the row is plain text: a disabled button would grey out
+        // exactly what the reader is here to read.
+        label
+            .padding(.top, speaker != nil ? 8 : 0)
+            .onTapGesture { if canSeek { seek() } }
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(
+                [speaker, Format.clock(ms: segment.start_ms), segment.text].compactMap { $0 }.joined(separator: ", ")
+            )
+            .accessibilityAddTraits(canSeek ? .isButton : [])
+            .accessibilityHint(canSeek ? "Plays from here" : "")
+            .accessibilityAction { if canSeek { seek() } }
+            .accessibilityActions {
+                if speaker != nil, let name {
+                    Button("Name Speaker", action: name)
+                }
+            }
     }
 
     private var label: some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
-                if showsSpeaker, let name = Transcript.displayName(for: segment.speaker) {
-                    Text(name)
-                        .font(.subheadline.weight(.semibold))
+                if let speaker {
+                    if let name {
+                        Button(action: name) {
+                            Text(speaker)
+                                .font(.subheadline.weight(.semibold))
+                        }
+                        .buttonStyle(.plain)
+                    } else {
+                        Text(speaker)
+                            .font(.subheadline.weight(.semibold))
+                    }
                 }
                 Text(Format.clock(ms: segment.start_ms))
                     .font(.caption.monospacedDigit())

@@ -38,7 +38,9 @@ public struct RecordingSummary: Identifiable, Hashable, Sendable {
     /// The hub's revision of the session, so a cached transcript can tell
     /// it's out of date.
     public var revision: Int?
-    /// Lowercased title and transcript (or the hub's preview until the
+    /// The hub's names for the transcript's speaker labels: label → name.
+    public var speakers: [String: String] = [:]
+    /// Lowercased title, speaker names and transcript (or the hub's preview until the
     /// transcript is cached), for search.
     public var searchText: String
 
@@ -117,6 +119,8 @@ extension RecordingSummary {
             ?? SessionFolder.date(fromName: name) ?? .distantPast
         let title = session?.title ?? manifest?.meeting?.title
         let text = hubID.flatMap { transcripts[$0] }
+        let speakers = session?.speakers ?? [:]
+        let names = Set(SpeakerName.names(speakers).values).sorted().joined(separator: " ")
         let preview = session.map(\.preview).flatMap { $0.isEmpty ? nil : $0 } ?? String((text ?? "").prefix(200))
 
         var source = Source.iphone
@@ -140,8 +144,8 @@ extension RecordingSummary {
             id: hubID ?? name, hubID: hubID, name: name, title: title, startedAt: started,
             durationSeconds: session?.durationSeconds ?? manifest?.duration_seconds ?? 0, source: source,
             deviceName: deviceName, stage: stage, failure: failure, hasAudio: folder != nil, preview: preview,
-            revision: session?.revision,
-            searchText: [title ?? "", text ?? preview].joined(separator: " ").lowercased())
+            revision: session?.revision, speakers: speakers,
+            searchText: [title ?? "", names, text ?? preview].joined(separator: " ").lowercased())
     }
 }
 

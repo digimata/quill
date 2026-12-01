@@ -90,6 +90,55 @@ final class Library {
         return fresh
     }
 
+    // MARK: - Speaker names
+
+    /// The transcript's speaker labels and their names, from the hub.
+    func speakers(for recording: RecordingSummary) async throws -> HubSpeakers {
+        guard let id = recording.hubID, let api = HubSettings.api else { throw HubClient.Failure.status(0) }
+        return try await HubClient.speakers(api, id: id)
+    }
+
+    /// Every name given to a speaker on the hub, newest first, for
+    /// suggestions. Empty when the hub can't be reached.
+    func people() async -> [HubPerson] {
+        guard let api = HubSettings.api else { return [] }
+        return (try? await HubClient.people(api)) ?? []
+    }
+
+    /// Replaces every name of `recording`'s speakers with `names` (already
+    /// trimmed, without empty ones). When the hub saves them, the session it
+    /// returns is shown at once and cached, so the names stay offline.
+    /// Throws when the hub can't be reached.
+    func saveSpeakerNames(_ names: [String: String], for recording: RecordingSummary) async throws
+        -> HubResponse.SpeakerNames
+    {
+        guard let id = recording.hubID, let hub = HubSettings.baseURL else { throw HubClient.Failure.status(0) }
+        let result = try await HubClient.setSpeakers(HubAPI(base: hub), id: id, names: names)
+        if case .saved(let session) = result { await take(session, namedAt: recording.revision, hub: hub) }
+        return result
+    }
+
+    /// A session the hub sent back after only its names changed.
+    private func take(_ session: HubSession, namedAt old: Int?, hub: URL) async {
+        // The list may have moved to another hub while the save was out.
+        guard hub == syncedHub, HubSettings.baseURL == hub, sync.update(session) else { return }
+        let state = sync
+        let id = session.id
+        let new = session.revision
+        // transcript.json doesn't change with names, so a transcript cached
+        // at the revision that was named is current at the new one too.
+        await Task.detached {
+            HubCache.save(state, hub: hub)
+            if let old, let cached = HubCache.transcript(id: id), cached.revision == old {
+                HubCache.save(cached.transcript, id: id, revision: new)
+            }
+        }.value
+        if let old, texts[id]?.revision == old { texts[id]?.revision = new }
+        publish()
+    }
+
+    // MARK: - Refreshing
+
     /// Show what's on disk at once, then ask the hub for what changed.
     /// Overlapping calls (the timer, pull to refresh, a finished recording)
     /// share one pass.
@@ -150,8 +199,6 @@ final class Library {
             channels: Int(file.fileFormat.channelCount))
     }
 
-    // MARK: - Refreshing
-
     private func performRefresh() async {
         let hub = HubSettings.baseURL
         if !cacheLoaded || hub != syncedHub {
@@ -182,6 +229,11 @@ final class Library {
             }
             // The address may have changed while the pages loaded.
             guard HubSettings.baseURL == hub else { return }
+            // Names saved while the pages loaded gave a session a newer
+            // revision than a page may have had.
+            if state.catalog == sync.catalog {
+                for session in sync.sessions.values { state.update(session) }
+            }
             let fetched = state
             if fetched != sync {
                 sync = fetched

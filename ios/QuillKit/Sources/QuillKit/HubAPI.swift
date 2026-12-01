@@ -68,6 +68,25 @@ public struct HubAPI: Sendable {
         request("v1/sessions/\(id)/transcript")
     }
 
+    public func speakers(id: String) -> URLRequest {
+        request("v1/sessions/\(id)/speakers")
+    }
+
+    /// Replaces every name of the session's speakers. `names` goes as given;
+    /// `SpeakerName.names(_:)` makes it from what the user typed.
+    public func setSpeakers(id: String, names: [String: String]) -> URLRequest {
+        var r = request("v1/sessions/\(id)/speakers", method: "PUT")
+        r.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        r.httpBody = try? encoder.encode(["names": names])
+        return r
+    }
+
+    public func people() -> URLRequest {
+        request("v1/people")
+    }
+
     private func request(_ path: String, method: String = "GET", query: [URLQueryItem] = []) -> URLRequest {
         var c = URLComponents(url: base, resolvingAgainstBaseURL: false)!
         c.path = c.path + "/" + path
@@ -136,6 +155,20 @@ public enum HubResponse {
         case retry
     }
 
+    public enum SpeakerNames: Equatable, Sendable {
+        case saved(HubSession)
+        /// Labels the hub's transcript doesn't have.
+        case unknownSpeakers([String])
+        /// A name is too long or has a line break or control character.
+        case badName
+        /// The session isn't transcribed yet.
+        case notReady
+        /// Another refusal, with the hub's message or code.
+        case rejected(String)
+        /// Anything else: a 5xx, a proxy's page, a 200 without the session.
+        case failed(status: Int)
+    }
+
     public enum Health: Equatable, Sendable {
         case ok
         /// Something answered, but not a Quill hub.
@@ -175,6 +208,25 @@ public enum HubResponse {
         case (409, "missing_files"): return .missing(error?.missing ?? [])
         case (400, let code?): return .rejected(error?.message ?? code)
         default: return .retry
+        }
+    }
+
+    /// `PUT /v1/sessions/{id}/speakers`. A 200 counts only with the
+    /// session in the body, since that is what the app shows afterwards.
+    public static func speakerNames(status: Int, body: Data, sessionID: String) -> SpeakerNames {
+        if status == 200 {
+            guard let session = try? JSONDecoder().decode(HubSession.self, from: body),
+                session.id.caseInsensitiveCompare(sessionID) == .orderedSame
+            else { return .failed(status: status) }
+            return .saved(session)
+        }
+        let error = try? JSONDecoder().decode(HubErrorBody.self, from: body)
+        switch (status, error?.error) {
+        case (400, "unknown_speaker"): return .unknownSpeakers(error?.unknown ?? [])
+        case (400, "bad_name"): return .badName
+        case (404, "not_ready"): return .notReady
+        case (400..<500, let code?): return .rejected(error?.message ?? code)
+        default: return .failed(status: status)
         }
     }
 

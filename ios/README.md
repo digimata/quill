@@ -94,6 +94,28 @@ What the iPhone keeps:
 - The session list and downloaded transcripts are kept in
   `Application Support/Hub/`.
 
+## Name speakers
+
+The hub labels each voice in a transcript (`speaker 1`, `speaker 2`, …). You
+can give a label a name, and every device then shows that name in place of
+the label.
+
+1. Open a transcribed recording and tap **Speakers** (the two-person
+   button), or tap a speaker's name on a transcript line.
+2. Each label shows how long it spoke and its first lines, to help tell who
+   is who. Tap one, then type a name or tap a suggestion. Suggestions are
+   names already given in this recording, then names given in other
+   recordings, newest first.
+3. Tap **Save**. The names go to the hub in one request.
+
+- Give two labels the same name when the hub split one voice in two.
+- Clear a name to show the label again.
+- A name can have up to 60 characters and no line breaks.
+- Saving needs the hub. If it fails, Quill says why and keeps your edits, so
+  you can tap **Save** again.
+- Saved names are kept with the session list, so they show offline too.
+  Names given on another device appear after the next refresh.
+
 ## Develop
 
 ```sh

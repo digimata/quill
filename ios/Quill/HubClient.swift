@@ -2,7 +2,7 @@ import Foundation
 import QuillKit
 
 /// The hub requests made while the app is on screen: the session list,
-/// transcripts, and the connection check. Uploads go through `HubSender`
+/// transcripts, speaker names, and the connection check. Uploads go through `HubSender`
 /// instead, which keeps running in the background.
 enum HubClient {
     enum Failure: Error {
@@ -32,6 +32,23 @@ enum HubClient {
 
     static func transcript(_ api: HubAPI, id: String) async throws -> Transcript {
         try await decode(Transcript.self, api.transcript(id: id))
+    }
+
+    static func speakers(_ api: HubAPI, id: String) async throws -> HubSpeakers {
+        try await decode(HubSpeakers.self, api.speakers(id: id))
+    }
+
+    static func people(_ api: HubAPI) async throws -> [HubPerson] {
+        try await decode(HubPeople.self, api.people()).people
+    }
+
+    /// Throws only when the hub can't be reached; every answer is a result.
+    static func setSpeakers(_ api: HubAPI, id: String, names: [String: String]) async throws
+        -> HubResponse.SpeakerNames
+    {
+        let (data, response) = try await session.data(for: api.setSpeakers(id: id, names: names))
+        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        return HubResponse.speakerNames(status: status, body: data, sessionID: id)
     }
 
     static func check(_ api: HubAPI) async -> Check {

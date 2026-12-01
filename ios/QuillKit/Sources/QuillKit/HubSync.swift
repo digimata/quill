@@ -17,6 +17,16 @@ public struct HubSyncState: Codable, Equatable, Sendable {
         self.catalog = catalog
     }
 
+    /// Takes in one session the hub sent, as a whole: any field (status,
+    /// names, …) can have changed. An older copy than the one known is
+    /// ignored. Returns whether it was taken.
+    @discardableResult
+    public mutating func update(_ session: HubSession) -> Bool {
+        if let known = sessions[session.id], known.revision > session.revision { return false }
+        sessions[session.id] = session
+        return true
+    }
+
     /// Takes in one page asked for with `after` and returns whether to ask
     /// again. The answer's `revision` is the hub's current counter.
     public mutating func apply(_ page: HubSessionList, after: Int, limit: Int = HubAPI.pageLimit) -> Bool {
@@ -29,10 +39,7 @@ public struct HubSyncState: Codable, Equatable, Sendable {
             // catalog; anything later has to be asked again from 0.
             guard after == 0 else { return true }
         }
-        for session in page.sessions {
-            if let known = sessions[session.id], known.revision > session.revision { continue }
-            sessions[session.id] = session
-        }
+        for session in page.sessions { update(session) }
         guard page.sessions.count >= limit else {
             revision = page.revision
             return false

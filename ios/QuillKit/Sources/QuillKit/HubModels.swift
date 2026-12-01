@@ -67,16 +67,19 @@ public struct HubSession: Codable, Hashable, Sendable {
     public var preview: String
     public var revision: Int
     public var updated: String?
+    /// Names given to the transcript's speaker labels: label → name. Empty
+    /// when none has a name, and from a hub older than the field.
+    public var speakers: [String: String]
 
     enum CodingKeys: String, CodingKey {
-        case id, name, device, title, started, status, error, engine, model, preview, revision, updated
+        case id, name, device, title, started, status, error, engine, model, preview, revision, updated, speakers
         case durationSeconds = "duration_seconds"
     }
 
     public init(
         id: String, name: String, device: HubDevice, title: String? = nil, started: String,
         durationSeconds: Int, status: Status, error: String? = nil, engine: String? = nil, model: String? = nil,
-        preview: String = "", revision: Int, updated: String? = nil
+        preview: String = "", revision: Int, updated: String? = nil, speakers: [String: String] = [:]
     ) {
         self.id = id
         self.name = name
@@ -91,6 +94,7 @@ public struct HubSession: Codable, Hashable, Sendable {
         self.preview = preview
         self.revision = revision
         self.updated = updated
+        self.speakers = speakers
     }
 
     public init(from decoder: Decoder) throws {
@@ -114,6 +118,9 @@ public struct HubSession: Codable, Hashable, Sendable {
         preview = try c.decodeIfPresent(String.self, forKey: .preview) ?? ""
         revision = try c.decode(Int.self, forKey: .revision)
         updated = try c.decodeIfPresent(String.self, forKey: .updated)
+        // Names are a display nicety: a value of another shape (an older
+        // hub sent a list of labels here) must not cost the whole session.
+        speakers = (try? c.decodeIfPresent([String: String].self, forKey: .speakers)) ?? [:]
     }
 
     public var startedAt: Date? { HubTime.parse(started) }
@@ -135,11 +142,67 @@ public struct HubSessionList: Codable, Equatable, Sendable {
     }
 }
 
-/// Every error response. `missing` comes only with `missing_files`.
+/// Every error response. `missing` comes only with `missing_files`,
+/// `unknown` only with `unknown_speaker`.
 public struct HubErrorBody: Decodable, Equatable, Sendable {
     public var error: String
     public var message: String?
     public var missing: [String]?
+    public var unknown: [String]?
+}
+
+/// `GET /v1/sessions/{id}/speakers`: the transcript's speaker labels in
+/// order of first appearance, and the names given to them.
+public struct HubSpeakers: Codable, Equatable, Sendable {
+    public var labels: [String]
+    public var names: [String: String]
+
+    public init(labels: [String], names: [String: String] = [:]) {
+        self.labels = labels
+        self.names = names
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        labels = try c.decode([String].self, forKey: .labels)
+        names = try c.decodeIfPresent([String: String].self, forKey: .names) ?? [:]
+    }
+}
+
+/// One name from `GET /v1/people`, for suggestions.
+public struct HubPerson: Codable, Hashable, Sendable {
+    public var name: String
+    /// How many sessions have a speaker of this name.
+    public var sessions: Int
+    /// ISO 8601: the latest `started` of those sessions.
+    public var lastSeen: String?
+
+    enum CodingKeys: String, CodingKey {
+        case name, sessions
+        case lastSeen = "last_seen"
+    }
+
+    public init(name: String, sessions: Int, lastSeen: String? = nil) {
+        self.name = name
+        self.sessions = sessions
+        self.lastSeen = lastSeen
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        name = try c.decode(String.self, forKey: .name)
+        sessions = try c.decodeIfPresent(Int.self, forKey: .sessions) ?? 0
+        lastSeen = try c.decodeIfPresent(String.self, forKey: .lastSeen)
+    }
+}
+
+/// `GET /v1/people`: every name given to a speaker, newest first.
+public struct HubPeople: Codable, Equatable, Sendable {
+    public var people: [HubPerson]
+
+    public init(people: [HubPerson]) {
+        self.people = people
+    }
 }
 
 /// `PUT /v1/uploads/{id}/{file}`'s answer: what the hub stored.

@@ -17,7 +17,7 @@ private let sessionJSON = """
       "preview": "Ideally, what I have for next week is…",
       "revision": 42,
       "updated": "2026-11-21T15:02:11Z",
-      "speakers": ["me", "them"]
+      "speakers": { "speaker 1": "Sam", "speaker 2": "Dr. Lee" }
     }
     """
 
