@@ -83,8 +83,7 @@ actor HubService {
         let meta =
             (try? Data(contentsOf: dir.appendingPathComponent("meta.json")))
             .flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] } ?? [:]
-        let transcript = (try? Data(contentsOf: dir.appendingPathComponent("transcript.json")))
-            .flatMap { try? JSONDecoder().decode(Transcript.self, from: $0) }
+        let transcript = Transcript.read(in: dir)
         let created = (try? FileManager.default.attributesOfItem(atPath: dir.path))?[.creationDate] as? Date
         let session = HubSession(
             id: sidecar.id,
@@ -99,7 +98,8 @@ actor HubService {
             model: transcript?.model,
             preview: transcript.map(preview) ?? "",
             revision: 0,
-            updated: ""
+            updated: "",
+            speakers: SpeakerNames.applicable(SpeakerNames.read(in: dir), to: transcript)
         )
         return HubCatalog.Entry(session: session, sourceName: sidecar.source_name)
     }
@@ -206,6 +206,53 @@ actor HubService {
         ((try? FileManager.default.attributesOfItem(atPath: file.path))?[.size] as? NSNumber)?.int64Value
     }
 
+    // MARK: - Speaker names
+
+    /// `GET /v1/sessions/{id}/speakers`: the transcript's labels and the
+    /// session's names.
+    func speakers(id: String) throws -> (labels: [String], names: [String: String]) {
+        let (session, transcript) = try transcribed(id)
+        return (transcript.labels, session.speakers)
+    }
+
+    /// `PUT /v1/sessions/{id}/speakers`: replace every name of the session.
+    /// speakers.json and transcript.md change first (the folder is the truth),
+    /// then the catalog row, which takes a new revision.
+    func setSpeakers(id: String, names requested: [String: String]) throws -> HubSession {
+        let (session, transcript) = try transcribed(id)
+        let labels = Set(transcript.labels)
+        let unknown = requested.keys.filter { !labels.contains($0) }.sorted()
+        guard unknown.isEmpty else { throw HubError.unknownSpeaker(unknown) }
+        var names: [String: String] = [:]
+        for (label, name) in requested {
+            guard let name = SpeakerNames.cleaned(name) else { throw HubError.badName(label) }
+            if !name.isEmpty { names[label] = name }
+        }
+        let dir = folder(of: session)
+        do {
+            try SpeakerNames.write(names, to: dir)
+            try Transcript.rerender(in: dir)
+        } catch {
+            throw HubError.internal("couldn't store the names: \(error)")
+        }
+        let stored = names
+        guard let updated = try catalog.update(named: session.name, { $0.speakers = stored }) else {
+            throw HubError.notFound
+        }
+        return updated
+    }
+
+    /// The session and its transcript, or `not_found` / `not_ready`.
+    private func transcribed(_ rawID: String) throws -> (HubSession, Transcript) {
+        guard let id = HubNames.sessionID(rawID), let session = try catalog.session(id: id) else {
+            throw HubError.notFound
+        }
+        guard session.status == .transcribed, let transcript = Transcript.read(in: folder(of: session)) else {
+            throw HubError.notReady
+        }
+        return (session, transcript)
+    }
+
     // MARK: - Transcription → catalog
 
     /// Follow the transcription queue. A folder the catalog does not know yet
@@ -221,14 +268,15 @@ actor HubService {
                 }
             case .finished(let dir):
                 try ensureIndexed(dir)
-                let transcript = (try? Data(contentsOf: dir.appendingPathComponent("transcript.json")))
-                    .flatMap { try? JSONDecoder().decode(Transcript.self, from: $0) }
+                let transcript = Transcript.read(in: dir)
+                let speakers = SpeakerNames.applicable(SpeakerNames.read(in: dir), to: transcript)
                 try catalog.update(named: dir.lastPathComponent) {
                     $0.status = .transcribed
                     $0.error = nil
                     $0.engine = transcript?.engine
                     $0.model = transcript?.model
                     $0.preview = transcript.map(Self.preview) ?? ""
+                    $0.speakers = speakers
                 }
             case .failed(let dir, let reason):
                 try ensureIndexed(dir)

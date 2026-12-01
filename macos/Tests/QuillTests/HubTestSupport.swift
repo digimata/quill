@@ -15,18 +15,19 @@ func makeTempDir(_ test: XCTestCase) throws -> URL {
 /// `bytes` bytes of fake audio.
 @discardableResult
 func makeSession(
-    in root: URL, name: String, files: [String] = ["mic.caf", "system.caf"], bytes: Int = 4096, title: String? = nil
+    in root: URL, name: String, files: [String] = ["mic.caf", "system.caf"], bytes: Int = 4096, title: String? = nil,
+    started: String = "2026-11-21T14:30:00Z"
 ) throws -> URL {
     let dir = root.appendingPathComponent(name, isDirectory: true)
     try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
     for (i, file) in files.enumerated() {
         try Data(repeating: UInt8(i + 1), count: bytes).write(to: dir.appendingPathComponent(file))
     }
-    try sessionMeta(files: files, title: title).write(to: dir)
+    try sessionMeta(files: files, title: title, started: started).write(to: dir)
     return dir
 }
 
-func sessionMeta(files: [String], title: String? = nil) -> SessionMeta {
+func sessionMeta(files: [String], title: String? = nil, started: String = "2026-11-21T14:30:00Z") -> SessionMeta {
     let tracks = files.map { file in
         SessionMeta.Track(
             kind: file.hasPrefix("mic") ? .mic : .system, speaker: file.hasPrefix("mic") ? "me" : "them",
@@ -37,7 +38,7 @@ func sessionMeta(files: [String], title: String? = nil) -> SessionMeta {
             interruptions: [], warnings: [])
     }
     return SessionMeta(
-        schema_version: 2, started: "2026-11-21T14:30:00Z", ended: "2026-11-21T15:00:30Z", duration_seconds: 1830,
+        schema_version: 2, started: started, ended: "2026-11-21T15:00:30Z", duration_seconds: 1830,
         status: .complete, tracks: tracks,
         meeting: title.map {
             .init(title: $0, calendar: "Work", scheduled_start: "2026-11-21T14:30:00Z", scheduled_end: "2026-11-21T15:00:00Z")
@@ -49,6 +50,20 @@ func writeTranscript(in dir: URL, text: String = "Ideally, what I have for next 
     let transcript = Transcript(
         engine: "nemotron", model: "test-model", created_at: "2026-11-21T15:02:11Z",
         segments: [.init(speaker: "me", start_ms: 0, end_ms: 1000, text: text)])
+    try transcript.write(to: dir)
+}
+
+/// A room recording's transcript with three diarized voices, already in
+/// lines: "speaker 1", "speaker 2", "speaker 1", "speaker 3".
+func writeRoomTranscript(in dir: URL) throws {
+    let transcript = Transcript(
+        engine: "nemotron", model: "test-model", created_at: "2026-11-21T15:02:11Z",
+        segments: [
+            .init(speaker: "speaker 1", start_ms: 0, end_ms: 2000, text: "Morning, everyone."),
+            .init(speaker: "speaker 2", start_ms: 2500, end_ms: 4000, text: "Morning."),
+            .init(speaker: "speaker 1", start_ms: 9000, end_ms: 12000, text: "Let's start with the plan."),
+            .init(speaker: "speaker 3", start_ms: 12500, end_ms: 14000, text: "Sounds good."),
+        ])
     try transcript.write(to: dir)
 }
 

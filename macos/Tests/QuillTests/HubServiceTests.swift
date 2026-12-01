@@ -162,6 +162,56 @@ final class HubServiceTests: XCTestCase {
         XCTAssertEqual(done.preview.count, 200)
     }
 
+    func testReconcileRebuildsSpeakerNamesFromTheFolders() async throws {
+        let dir = try makeSession(in: hub.root, name: "2026.11.21-0930", files: ["mic.caf"])
+        try writeRoomTranscript(in: dir)
+        // "speaker 7" was a label of an earlier transcription.
+        try SpeakerNames.write(["speaker 1": "Sam", "speaker 7": "Kim"], to: dir)
+        let untranscribed = try makeSession(in: hub.root, name: "2026.11.21-1000")
+        try SpeakerNames.write(["speaker 1": "Lee"], to: untranscribed)
+
+        await hub.service.reconcile()
+        let session = try XCTUnwrap(try hub.service.catalog.entry(named: "2026.11.21-0930")?.session)
+        XCTAssertEqual(session.speakers, ["speaker 1": "Sam"])
+        XCTAssertEqual(try hub.service.catalog.entry(named: "2026.11.21-1000")?.session.speakers, [:])
+        XCTAssertEqual(try hub.service.catalog.people().map(\.name), ["Sam"])
+
+        // A new catalog gets the names back from speakers.json.
+        try FileManager.default.removeItem(at: hub.catalogPath)
+        let rebuilt = HubService(root: hub.root, catalog: try HubCatalog(path: hub.catalogPath), device: TestHub.hubDevice) { _ in }
+        await rebuilt.reconcile()
+        XCTAssertEqual(try rebuilt.catalog.session(id: session.id)?.speakers, ["speaker 1": "Sam"])
+
+        // A file changed while the hub was down is a change at the next start.
+        try SpeakerNames.write(["speaker 2": "Lee"], to: dir)
+        let revision = try rebuilt.catalog.revision()
+        await rebuilt.reconcile()
+        let changed = try XCTUnwrap(try rebuilt.catalog.session(id: session.id))
+        XCTAssertEqual(changed.speakers, ["speaker 2": "Lee"])
+        XCTAssertGreaterThan(changed.revision, revision)
+    }
+
+    /// A new transcription keeps speakers.json; the names apply to the labels
+    /// the new transcript still has.
+    func testATranscriptionKeepsTheNamesOfLabelsItStillHas() async throws {
+        let dir = try makeSession(in: hub.root, name: "2026.11.21-0930", files: ["mic.caf"])
+        try writeRoomTranscript(in: dir)
+        let session = try await hub.service.index(dir)
+        _ = try await hub.service.setSpeakers(id: session.id, names: ["speaker 1": "Sam", "speaker 3": "Kim"])
+
+        await hub.service.handle(.started(dir))
+        let transcript = Transcript(
+            engine: "nemotron", model: "test-model", created_at: "2026-11-22T10:00:00Z",
+            segments: [.init(speaker: "speaker 1", start_ms: 0, end_ms: 1000, text: "Again.")])
+        try transcript.write(session: dir)
+        await hub.service.handle(.finished(dir))
+
+        XCTAssertEqual(try hub.service.catalog.session(id: session.id)?.speakers, ["speaker 1": "Sam"])
+        XCTAssertEqual(SpeakerNames.read(in: dir), ["speaker 1": "Sam", "speaker 3": "Kim"])
+        let md = try String(contentsOf: dir.appendingPathComponent("transcript.md"), encoding: .utf8)
+        XCTAssertTrue(md.contains("**[0:00] Sam:** Again."), md)
+    }
+
     func testAnEventForAnUnknownFolderIndexesIt() async throws {
         let dir = try makeSession(in: hub.root, name: "2026.11.21-1100")
         await hub.service.handle(.started(dir))

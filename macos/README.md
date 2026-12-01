@@ -209,6 +209,47 @@ recording waits; the hub's transcript then replaces the local one quietly,
 with no notification and no `on_stop` hook. Folders ending in `-iphone` (or
 `-iphone-2`) are skipped: they came from the iPhone, which sends them itself.
 
+### Speaker names
+
+A room or call transcript labels its voices `speaker 1`, `speaker 2`, … (or
+`them 1`, …). Clients can give those labels names with
+`PUT /v1/sessions/{id}/speakers`. The hub stores them in `speakers.json` in
+the session folder:
+
+```json
+{ "schema_version": 1, "names": { "speaker 1": "Sam", "speaker 2": "Dr. Lee" } }
+```
+
+`transcript.json` keeps its labels. The hub writes `transcript.md` again with
+the names in place of the labels, and the session object lists the names in
+`speakers`. Several labels can have the same name, for a voice the model split
+in two. A new transcription keeps `speakers.json`; names of labels the new
+transcript no longer has apply to nothing. `GET /v1/people` lists every name
+used, for clients to suggest. The reasons are in
+[ADR-005](../docs/decisions/005-speaker-names.md).
+
+### Readable lines
+
+The transcription server starts a new segment at every change of speaker, and
+when people talk over each other their words interleave. Before it writes
+`transcript.json`, quill joins each speaker's segments into lines: a segment
+joins its speaker's line while it starts at most 1.5 s after that line ends,
+even when others speak in between. A line that is 30 s long or more ends at
+its next `.`, `?` or `!`.
+
+Transcripts made before this change are not grouped. Run this once, on the
+hub or on any Mac with transcripts:
+
+```sh
+quill regroup                # every session folder under the recordings root
+quill regroup --out <dir>    # another recordings root
+```
+
+It rewrites `transcript.json` and `transcript.md` (with names) of each session
+whose transcript is not grouped yet, and keeps the first original as
+`transcript.json.bak`. Running it again changes nothing. On the hub, restart
+quill afterwards: the catalog's previews update at start.
+
 On the hub, `transcription.enabled` must stay on; `quill doctor` fails the
 `hub` check otherwise. A Mac with neither key set works on its own, as before. The role is read at
 launch; restart quill after changing it.
@@ -338,6 +379,7 @@ Config changes apply within a few seconds; no restart needed, except for the
 quill                        # run the menu-bar daemon (^C to quit)
 quill run --out <dir>        # custom recordings root (default ~/Recordings)
 quill doctor                 # check permissions, recordings folder, models, calendar, hub
+quill regroup                # join short transcript segments into lines (once, after upgrading)
 quill install --launch-at-login
 quill install --uninstall
 ```

@@ -217,15 +217,17 @@ actor TranscriptionCoordinator {
             }
         }
         merged.sort { $0.start_ms < $1.start_ms }
+        let lines = Transcript.regrouped(merged)
 
         let transcript = Transcript(
             engine: engine.name,
             model: engine.model,
             created_at: ISO8601DateFormatter().string(from: Date()),
-            segments: merged
+            segments: lines
         )
-        try transcript.write(to: dir, captureStatus: captureStatus, meeting: meeting)
-        log(dir, "done — \(merged.count) segments")
+        try transcript.write(
+            to: dir, captureStatus: captureStatus, meeting: meeting, names: SpeakerNames.read(in: dir))
+        log(dir, "done — \(merged.count) segments in \(lines.count) lines")
     }
 
     /// Consecutive inputs of one track. Segment files of a track are listed
@@ -313,6 +315,44 @@ struct Transcript: Codable {
         }
     }
 
+    /// The server breaks a segment at every change of speaker, and words of
+    /// people who talk over each other interleave by time, so raw segments
+    /// are often one or two words. Join each speaker's segments into lines:
+    /// a segment joins its speaker's current line while the gap from that
+    /// line's end is at most `joinGapMs`, whatever other speakers say in
+    /// between. A line that is already `sentenceBreakMs` long and ends a
+    /// sentence takes no more. Lines are sorted by start (stable). Applying
+    /// it again changes nothing.
+    static func regrouped(_ segments: [Segment]) -> [Segment] {
+        var lines: [Segment] = []
+        var open: [String: Int] = [:]  // speaker → index of their current line
+        for segment in segments.enumerated().sorted(by: { ($0.element.start_ms, $0.offset) < ($1.element.start_ms, $1.offset) })
+            .map(\.element)
+        {
+            if let i = open[segment.speaker], joins(segment, lines[i]) {
+                let line = lines[i]
+                let text = [line.text, segment.text].filter { !$0.isEmpty }.joined(separator: " ")
+                lines[i] = Segment(
+                    speaker: line.speaker, start_ms: line.start_ms, end_ms: max(line.end_ms, segment.end_ms), text: text)
+            } else {
+                open[segment.speaker] = lines.count
+                lines.append(segment)
+            }
+        }
+        // Lines open in order of their first segment's start, so they are
+        // already sorted.
+        return lines
+    }
+
+    static let joinGapMs = 1500
+    static let sentenceBreakMs = 30_000
+
+    private static func joins(_ segment: Segment, _ line: Segment) -> Bool {
+        guard segment.start_ms - line.end_ms <= joinGapMs else { return false }
+        let endsSentence = line.text.trimmingCharacters(in: .whitespaces).last.map { ".?!".contains($0) } ?? false
+        return !(line.end_ms - line.start_ms >= sentenceBreakMs && endsSentence)
+    }
+
     /// A diarized voice within one track: "speaker 2" on the iPhone's room
     /// track, "them 2" on a call.
     static func label(track: String, index: Int?) -> String {
@@ -327,18 +367,31 @@ struct Transcript: Codable {
     /// so an incomplete recording stays visibly incomplete after the
     /// transient notification disappears. A calendar `meeting` titles the
     /// readable transcript; the folder name stays on its own line.
-    func write(to dir: URL, captureStatus: TrackStatus? = nil, meeting: SessionMeta.Meeting? = nil) throws {
+    /// `names` (speakers.json) replace labels in transcript.md only.
+    func write(
+        to dir: URL, captureStatus: TrackStatus? = nil, meeting: SessionMeta.Meeting? = nil,
+        names: [String: String] = [:]
+    ) throws {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         try encoder.encode(self)
             .write(to: dir.appendingPathComponent("transcript.json"), options: .atomic)
+        try writeReadable(to: dir, captureStatus: captureStatus, meeting: meeting, names: names)
+    }
+
+    /// transcript.md alone.
+    func writeReadable(
+        to dir: URL, captureStatus: TrackStatus?, meeting: SessionMeta.Meeting?, names: [String: String]
+    ) throws {
         let title = meeting?.title ?? dir.lastPathComponent
         let session = meeting == nil ? nil : dir.lastPathComponent
-        try Data(rendered(title: title, session: session, captureStatus: captureStatus).utf8)
+        try Data(rendered(title: title, session: session, captureStatus: captureStatus, names: names).utf8)
             .write(to: dir.appendingPathComponent("transcript.md"), options: .atomic)
     }
 
-    func rendered(title: String, session: String? = nil, captureStatus: TrackStatus? = nil) -> String {
+    func rendered(
+        title: String, session: String? = nil, captureStatus: TrackStatus? = nil, names: [String: String] = [:]
+    ) -> String {
         var lines = ["# \(title)", ""]
         if let session { lines.append("session: \(session)") }
         lines.append("engine: \(engine) (\(model))")
@@ -347,7 +400,8 @@ struct Transcript: Codable {
         }
         lines.append("")
         for seg in segments {
-            lines.append("**[\(Self.clock(seg.start_ms))] \(seg.speaker):** \(seg.text)")
+            let speaker = names[seg.speaker].flatMap { $0.isEmpty ? nil : $0 } ?? seg.speaker
+            lines.append("**[\(Self.clock(seg.start_ms))] \(speaker):** \(seg.text)")
             lines.append("")
         }
         return lines.joined(separator: "\n")

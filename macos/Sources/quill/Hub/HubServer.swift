@@ -70,6 +70,27 @@ enum HubServer {
         router.get("v1/sessions/:id/audio/:file") { request, context in
             await respond { try await HubDownloads.audio(request, context: context, hub: hub) }
         }
+        router.get("v1/sessions/:id/speakers") { _, context in
+            await respond {
+                let speakers = try await hub.speakers(id: context.parameters.get("id") ?? "")
+                return try json(Speakers(labels: speakers.labels, names: speakers.names))
+            }
+        }
+        router.put("v1/sessions/:id/speakers") { request, context in
+            await respond {
+                let id = context.parameters.get("id") ?? ""
+                // An unknown session is not_found whatever the body.
+                _ = try session(context, hub)
+                var request = request
+                let body = try await request.collectBody(upTo: 1024 * 1024)
+                guard let names = try? JSONDecoder().decode(SpeakerNamesRequest.self, from: Data(body.readableBytesView))
+                else { throw HubError.badRequest("the body is not {\"names\": {label: name}}") }
+                return try json(try await hub.setSpeakers(id: id, names: names.names))
+            }
+        }
+        router.get("v1/people") { _, _ in
+            await respond { try json(People(people: try hub.catalog.people())) }
+        }
         return router
     }
 
@@ -79,6 +100,19 @@ enum HubServer {
         var sessions: [HubSession]
         var revision: Int64
         var catalog: String
+    }
+
+    struct Speakers: Encodable {
+        var labels: [String]
+        var names: [String: String]
+    }
+
+    struct SpeakerNamesRequest: Decodable {
+        var names: [String: String]
+    }
+
+    struct People: Encodable {
+        var people: [HubCatalog.Person]
     }
 
     static func session(_ context: BasicRequestContext, _ hub: HubService) throws -> HubSession {
@@ -120,6 +154,7 @@ enum HubServer {
     static func errorResponse(_ error: HubError) -> Response {
         var object: [String: Any] = ["error": error.code, "message": error.message]
         if let missing = error.missing { object["missing"] = missing }
+        if let unknown = error.unknown { object["unknown"] = unknown }
         return json(object, status: .init(code: error.status))
     }
 

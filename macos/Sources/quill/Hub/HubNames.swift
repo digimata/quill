@@ -65,6 +65,8 @@ struct HubError: Error, Equatable, CustomStringConvertible {
     let message: String
     /// `missing_files` only.
     var missing: [String]? = nil
+    /// `unknown_speaker` only.
+    var unknown: [String]? = nil
 
     var description: String { "\(code): \(message)" }
 
@@ -79,6 +81,16 @@ struct HubError: Error, Equatable, CustomStringConvertible {
         .init(
             status: 409, code: "missing_files", message: "upload these files again: \(names.joined(separator: ", "))",
             missing: names)
+    }
+    static func unknownSpeaker(_ labels: [String]) -> HubError {
+        .init(
+            status: 400, code: "unknown_speaker",
+            message: "not a speaker of the transcript: \(labels.joined(separator: ", "))", unknown: labels)
+    }
+    static func badName(_ label: String) -> HubError {
+        .init(
+            status: 400, code: "bad_name",
+            message: "the name for \(label) is longer than \(SpeakerNames.maxLength) characters or has a control character")
     }
     static func `internal`(_ message: String) -> HubError { .init(status: 500, code: "internal", message: message) }
 }

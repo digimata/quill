@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- Added speaker names on the hub (ADR-005, `docs/hub-api.md`): clients name a
+  session's speaker labels with `PUT /v1/sessions/{id}/speakers`. The hub
+  stores them in `speakers.json` beside the audio, writes `transcript.md`
+  with the names, and shows them in the session object's `speakers`.
+  `GET /v1/people` lists every name used, for clients to suggest.
+  `transcript.json` keeps its labels.
+- Transcripts now come in readable lines: each speaker's segments join while
+  that speaker pauses 1.5 s or less, even when others talk over them, and a
+  line of 30 s or more ends at its next sentence end. Before, a room
+  recording could have a line for every one or two words. `quill regroup`
+  does the same once for transcripts made before (restart the hub
+  afterwards so its previews follow).
 - Added the hub (ADR-004, `docs/hub-api.md`): one always-on Mac with
   `hub.serve` keeps every recording, transcribes it, and serves an HTTP API on
   `127.0.0.1` for `tailscale serve` to publish on the tailnet. A SQLite

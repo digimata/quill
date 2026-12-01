@@ -1,6 +1,6 @@
 # Quill hub API
 
-Version: `1` · Last updated: `2026.11.21`
+Version: `1` · Last updated: `2026.12.01`
 
 The hub is one always-on Mac that keeps every recording. Other devices
 (clients) upload finished recordings to it and read transcripts back from it.
@@ -40,7 +40,8 @@ either side.
   "model": "NVIDIA-Nemotron-3.5-Transcribe-30B-A4B-FP8",
   "preview": "Ideally, what I have for next week is…",
   "revision": 42,
-  "updated": "2026-11-21T15:02:11Z"
+  "updated": "2026-11-21T15:02:11Z",
+  "speakers": { "speaker 1": "Sam", "speaker 2": "Dr. Lee" }
 }
 ```
 
@@ -56,6 +57,7 @@ either side.
 | `engine`, `model` | From `transcript.json`. `null` until transcribed. |
 | `preview` | The first 200 characters of transcript text. Empty until transcribed. |
 | `revision` | A hub-wide counter. Every change to a session gives it a new, higher `revision`. |
+| `speakers` | Names given to the transcript's speaker labels: label → name. Only labels the current transcript has. `{}` when no speaker has a name. See `PUT /v1/sessions/{id}/speakers`. |
 
 ## 3. Endpoints
 
@@ -177,6 +179,57 @@ a known session (also when it is not a UUID).
 whole file (`200`); a range that starts past the end gets
 `416` with `Content-Range: bytes */<size>`.
 
+### `GET /v1/sessions/{id}/speakers`
+
+```json
+{ "labels": ["speaker 1", "speaker 2", "speaker 3"], "names": { "speaker 1": "Sam" } }
+```
+
+`labels` are the distinct `speaker` values in `transcript.json`, in order of
+first appearance. `names` is the same object as the session's `speakers`.
+`404 not_ready` until the session is `transcribed`.
+
+### `PUT /v1/sessions/{id}/speakers`
+
+Gives names to speaker labels. The body replaces every name of the session:
+
+```json
+{ "names": { "speaker 1": "Sam", "speaker 6": "Sam", "speaker 5": "Dr. Lee" } }
+```
+
+- Each key is a label from `transcript.json`. Several labels can have the
+  same name: the model sometimes splits one voice into two labels.
+- A name is trimmed of white space at both ends. An empty name removes the
+  name of that label.
+  A label that is not in `names` has no name.
+- `200` with the session object. The change gives the session a new
+  `revision`, so other clients see it in `GET /v1/sessions?after=`.
+- The hub writes the names to `speakers.json` in the session folder and
+  writes `transcript.md` again with the names in place of the labels.
+  `transcript.json` does not change: its `speaker` values stay labels.
+- `400 unknown_speaker` with `"unknown": ["speaker 9"]` when a key is not a
+  label of the transcript.
+- `400 bad_name` when a name is longer than 60 characters (grapheme
+  clusters, as Swift's `String.count`) after trimming, or has a line break
+  or other control character: Unicode category Cc, U+2028 or U+2029. Format
+  characters (category Cf, such as the zero-width joiner in emoji) are
+  allowed.
+- `400 bad_request` when the body does not decode.
+- `404 not_ready` until the session is `transcribed`.
+
+### `GET /v1/people`
+
+Every name given to a speaker in any session, for clients to suggest:
+
+```json
+{ "people": [ { "name": "Sam", "sessions": 3, "last_seen": "2026-12-01T13:29:50Z" } ] }
+```
+
+`sessions` is the number of sessions with a speaker of that name.
+`last_seen` is the latest `started` of those sessions. The list is sorted by
+`last_seen`, newest first. Names that differ only in letter case count as
+one name, written as in the newest session.
+
 ## 4. Client rules
 
 - A client keeps a recording until the commit returns `200` or `201`. Only
@@ -186,12 +239,14 @@ whole file (`200`); a range that starts past the end gets
 - The hub is the only device that transcribes. A client that cannot reach the
   hub keeps the recording and tries again later. It does not transcribe
   locally.
+- A client shows a segment's speaker as `speakers[label]` when the session
+  has a name for that label, else as the label.
 - A client finds new and changed sessions with `GET /v1/sessions?after=`. It
   does not poll single sessions on a timer, except a Mac client that waits for
   the transcript of a recording it just sent.
 
 ## 5. Reserved
 
-Deleting sessions, renaming speakers, summaries, and full-text search are not
-in version 1. New fields may appear in any object. Clients ignore fields they
+Deleting sessions, summaries, full-text search, and recognizing speakers by
+voice are not in version 1. New fields may appear in any object. Clients ignore fields they
 do not know.

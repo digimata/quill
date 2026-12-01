@@ -40,8 +40,15 @@ struct HubSession: Codable, Equatable, Sendable {
     var preview: String
     var revision: Int64
     var updated: String
+    /// Label → name, from speakers.json; only labels the transcript has.
+    var speakers: [String: String] = [:]
 
     static let previewLength = 200
+
+    enum CodingKeys: String, CodingKey {
+        case id, name, device, title, started, duration_seconds, status, error, engine, model, preview, revision
+        case updated, speakers
+    }
 
     /// The contract shows absent values as `null`, which the synthesized
     /// encoder would leave out.
@@ -60,6 +67,31 @@ struct HubSession: Codable, Equatable, Sendable {
         try c.encode(preview, forKey: .preview)
         try c.encode(revision, forKey: .revision)
         try c.encode(updated, forKey: .updated)
+        try c.encode(speakers, forKey: .speakers)
+    }
+}
+
+extension HubSession {
+    /// A hub from before speaker names sends no `speakers`. In an extension,
+    /// so the memberwise initializer stays.
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(
+            id: try c.decode(String.self, forKey: .id),
+            name: try c.decode(String.self, forKey: .name),
+            device: try c.decode(HubDevice.self, forKey: .device),
+            title: try c.decodeIfPresent(String.self, forKey: .title),
+            started: try c.decode(String.self, forKey: .started),
+            duration_seconds: try c.decode(Int.self, forKey: .duration_seconds),
+            status: try c.decode(Status.self, forKey: .status),
+            error: try c.decodeIfPresent(String.self, forKey: .error),
+            engine: try c.decodeIfPresent(String.self, forKey: .engine),
+            model: try c.decodeIfPresent(String.self, forKey: .model),
+            preview: try c.decode(String.self, forKey: .preview),
+            revision: try c.decode(Int64.self, forKey: .revision),
+            updated: try c.decode(String.self, forKey: .updated),
+            speakers: try c.decodeIfPresent([String: String].self, forKey: .speakers) ?? [:]
+        )
     }
 }
 
